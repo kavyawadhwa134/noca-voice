@@ -2,6 +2,8 @@
 
 Talk to your Mac. Hold a key, say what you want, and the answer appears by the notch.
 
+This is not an NVIDIA product. Noca Voice is an independent Mac app. It is not NVIDIA NOCA, Nemo, or any other NVIDIA project.
+
 ## You need
 
 - A Mac with an Apple chip (M1 or newer) and macOS 14 or newer
