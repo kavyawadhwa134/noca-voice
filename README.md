@@ -37,8 +37,9 @@ macOS asks for these the first time. All of them are in System Settings, Privacy
 
 ## Know before you use it
 
-- It can act in any app or website you are signed in to. It asks before sending, buying or deleting, but that check goes by the
-  words on a button and can miss one. It can also mishear you.
+- It can act in any app or website you are signed in to. Before it sends, buys, deletes or changes something, it shows the question
+  by the notch and waits for you to say **"approve"**. Silence or anything else means no. It decides what needs approval mostly by the
+  words on a button, so it can miss one. It can also mishear you.
 - What you say, and the pages, app text and file names it reads for a task, go to Anthropic. With Wispr Flow, your voice goes there too.
 - Tasks count towards your own Claude usage.
 

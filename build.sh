@@ -29,8 +29,8 @@ cat > "$c/Info.plist" <<'P'
 <key>CFBundleExecutable</key><string>NocaVoice</string>
 <key>CFBundleIconFile</key><string>icon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>4.0</string>
-<key>CFBundleVersion</key><string>8</string>
+<key>CFBundleShortVersionString</key><string>4.2</string>
+<key>CFBundleVersion</key><string>9</string>
 <key>LSUIElement</key><true/>
 <key>NSMicrophoneUsageDescription</key><string>Noca Voice listens for tasks while you have it turned on.</string>
 <key>NSSpeechRecognitionUsageDescription</key><string>Noca Voice turns what you say into tasks.</string>

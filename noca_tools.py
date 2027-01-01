@@ -1,5 +1,5 @@
 """Small MCP server: the only tools Claude gets when Noca Voice runs a task."""
-import contextlib, fcntl, json, os, re, shlex, ssl, subprocess, sys, time, urllib.request
+import contextlib, fcntl, json, os, re, secrets, shlex, ssl, subprocess, sys, time, urllib.request
 
 OPEN = """on run argv
   tell application "Safari"
@@ -141,11 +141,13 @@ e.dispatchEvent(new KeyboardEvent('keyup', o));
 if (go && e.form) e.form.requestSubmit(); return 'ok';
 """
 
-# Only things that can't be taken back: sending or posting, spending, deleting, granting account access.
+# Sending or posting, spending, deleting, and changing something. These run only after the user says "approve".
 RISKY = re.compile(
     r"\b(send|post|publish|tweet|comment|submit|confirm|apply now|place order|place your order|buy|pay|payment|purchase|order|checkout|"
     r"check out|book|reserve|donate|transfer|withdraw|subscribe|renew|delete|erase|empty (trash|bin|spam)|deactivate|close account|"
-    r"authori[sz]e|grant)\b"
+    r"authori[sz]e|grant|save|apply|accept|agree|allow|approve|follow|unfollow|like|share|forward to|invite|install|uninstall|update|"
+    r"upgrade|remove|discard|replace|rename|move to|archive|spam|block|unsubscribe|cancel (order|subscription|booking|membership)|"
+    r"turn (on|off)|enable|disable|sign out|log ?out|upload|import|merge|restore|reset)\b"
     r"|\u092d\u0947\u091c|\u0939\u091f\u093e|\u0916\u0930\u0940\u0926|\u092d\u0941\u0917\u0924\u093e\u0928", re.I)
 SEARCH = re.compile(r"search|\bquery\b|^q$|find", re.I)
 SECRET = re.compile(r"password|passcode|\bpin\b|\botp\b|one[- ]time|verification code|security code|\bcvv\b|\bcvc\b|"
@@ -172,28 +174,57 @@ def click_needs_ok(i):
     if i["edit"]:
         return False
     words = i["label"] + " " + i["hint"]
+    if not words.strip() or i["type"] == "checkbox" or i["role"] in ("switch", "checkbox"):
+        return True  # no name to judge by, or a setting
+    if i["hasForm"] and i["type"] in ("submit", "image") and not (is_search(i) or SEARCH.search(words)):
+        return True
     # Links and rows are often headlines or messages, so only short ones count as an action.
     return bool(RISKY.search(words)) and (i["tag"] not in ("a", "tr") or len(i["label"]) < 25)
 
 
-def enter_needs_ok(i):  # Return in a message box usually sends it
-    return not is_search(i) and (i["tag"] not in ("input", "select") or bool(RISKY.search(i["label"] + " " + i["form"])))
+def enter_needs_ok(i):  # Return sends a message or submits a form, unless it is a search box
+    return not is_search(i)
+
+
+DATA = os.path.expanduser("~/Library/Application Support/NocaVoice")
+last_typed = ""
 
 
 def confirm(what, host, kind="Website"):
-    """A real Mac dialog, so neither Claude nor a web page can answer it. No answer means no."""
-    with open(os.path.expanduser("~/Library/Application Support/NocaVoice/events.txt"), "a") as f:
-        f.write(time.strftime("%Y-%m-%dT%H:%M:%SZ ", time.gmtime()) + "asked: " + what.split("\n")[0][:60] + "\n")
-    script = """on run argv
-      activate
-      set r to display dialog (item 1 of argv) with title "Noca Voice" buttons {"Don't Allow", "Allow"} \u00ac
-        default button 1 with icon caution giving up after 45
-      if gave up of r then return "no"
-      if button returned of r is "Allow" then return "yes"
-      return "no"
-    end run"""
-    if run(["/usr/bin/osascript", "-e", script, "%s\n\n%s: %s" % (what[:900], kind, host)]) != "yes":
-        raise RuntimeError("The user did not allow this, so it was not done. Do not try another way.")
+    """Shows the question on the notch and waits for the app to hear the user say "approve".
+
+    The app alone writes the answer. No answer, a late answer or an unreadable one all mean no."""
+    ask, reply, key = DATA + "/ask.json", DATA + "/answer.json", secrets.token_hex(16)
+    text = "%s\n%s: %s" % (what[:900], kind, host)
+    if last_typed and last_typed not in what:
+        text += "\nLast typed: " + last_typed[:200]
+    with open(DATA + "/events.txt", "a") as f:
+        f.write(time.strftime("%Y-%m-%dT%H:%M:%SZ ", time.gmtime()) + "asked for approval\n")
+    with contextlib.suppress(OSError):
+        os.remove(reply)
+    with open(ask + ".new", "w") as f:
+        json.dump({"id": key, "text": text, "time": time.time()}, f)
+    os.replace(ask + ".new", ask)
+    if lock:  # let the app catch dictated text while it waits
+        fcntl.flock(lock, fcntl.LOCK_UN)
+    ok, end = False, time.time() + 32
+    while time.time() < end:
+        try:
+            with open(reply) as f:
+                r = json.load(f)
+            if r.get("id") == key:
+                ok = r.get("approved") is True
+                break
+        except (OSError, ValueError):
+            pass
+        time.sleep(0.1)
+    for p in (ask, reply):
+        with contextlib.suppress(OSError):
+            os.remove(p)
+    if lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    if not ok:
+        raise RuntimeError("The user did not say approve, so it was not done. Stop here and do not try another way.")
     if kind == "App" and screen.get("id"):  # the dialog took the front; give it back
         run(["/usr/bin/open", "-b", screen["id"]])
         time.sleep(0.6)
@@ -245,13 +276,10 @@ def via_app(name, a):
     label = seen(int(a["item"]))["label"]
     out = app_type(a)
     if a.get("press_enter"):
-        if not SEARCH.search(label) and (not label or MESSAGE_BOX.search(label)):
+        if not SEARCH.search(label):
             confirm("Press Return in \u201c%s\u201d, after typing this?\n\n%s" % (label or "a field", a["text"]), "Safari", "App")
         out = hands("keys", "return", "com.apple.Safari")
     return out
-
-
-MESSAGE_BOX = re.compile(r"message|reply|comment|compose|chat|write|body|post|say something", re.I)
 
 
 def safari_look(a=None, wait=8):
@@ -276,6 +304,7 @@ def safari_click(a):
 
 
 def safari_type(a):
+    global last_typed
     i, text = element(a["item"]), a["text"]
     if not i["edit"]:
         raise ValueError("That item is not a text field.")
@@ -285,6 +314,7 @@ def safari_type(a):
     if enter and enter_needs_ok(i):
         confirm("Type this and press Return in \u201c%s\u201d?\n\n%s" % (i["label"] or "a field", text), i["host"])
     done(js(TYPE, N=int(a["item"]), LABEL=i["label"], TEXT=text))
+    last_typed = text
     if enter:
         time.sleep(0.3)
         done(js(ENTER, N=int(a["item"])))
@@ -326,10 +356,14 @@ APP_RISKY = re.compile(r"\b(reset|overwrite|replace|revert|don.?t save|close wit
 MESSAGING = re.compile(r"whatsapp|mobilesms|mail|slack|telegram|discord|outlook|teams|signal|messenger|chatgpt|codex", re.I)
 
 
+BROWSER = re.compile(r"safari|chrome|firefox|browser|edge|arc", re.I)
+
+
 def key_needs_ok(k, app_id):
-    if k.endswith("+delete"):
+    if k.endswith("delete") or k in ("cmd+s", "cmd+shift+s", "cmd+v", "cmd+x"):
         return True
-    return bool(MESSAGING.search(app_id)) and (k.endswith("return") or k == "cmd+shift+d")
+    online = MESSAGING.search(app_id) or BROWSER.search(app_id)  # Return may send, and single letters can be shortcuts there
+    return bool(online) and (k.endswith("return") or k == "cmd+shift+d" or len(k) == 1)
 
 
 def app_look(a=None):
@@ -361,18 +395,20 @@ def app_click(a):
     n = int(a["item"])
     i = seen(n)
     subject = i["kind"] in ("link", "row", "text") and len(i["label"]) >= 25
-    if strict() or not subject and (RISKY.search(i["label"]) or APP_RISKY.search(i["label"])):
+    if strict() or not i["label"] or i["kind"] == "checkbox" or not subject and (RISKY.search(i["label"]) or APP_RISKY.search(i["label"])):
         confirm("Click \u201c%s\u201d?" % (i["label"] or "a button with no name"), screen["app"], "App")
     return hands("press", str(n), i["label"], screen["id"])
 
 
 def app_type(a):
+    global last_typed
     n, text = int(a["item"]), re.sub(r"[\x00-\x1f\x7f]+", " ", a["text"])
     i = seen(n)
     if i["kind"] == "password field" or SECRET.search(i["label"]):
         raise ValueError("Noca Voice never fills in passwords, codes or card details. The user must type it.")
     if strict():
         confirm("Type this?\n\n" + text, screen["app"], "App")
+    last_typed = text
     return hands("type", str(n), i["label"], screen["id"], text)
 
 
@@ -439,7 +475,7 @@ def noca(path, body=None, timeout=10):
 
 
 READ_ONLY = set("ls pwd date cal uptime whoami hostname uname sw_vers df du wc cat head tail grep sort uniq cut tr file stat mdls mdfind find "
-                "ps top vm_stat memory_pressure system_profiler ifconfig ping dig host which echo printf basename dirname say mkdir caffeinate".split())
+                "ps top vm_stat memory_pressure system_profiler ifconfig ping dig host which echo printf basename dirname say caffeinate".split())
 
 
 def command_needs_ok(cmd):
@@ -514,7 +550,7 @@ TOOLS = {
     "safari_click": ("Click item n from the latest list. The user is asked first only if it may send, buy or delete "
                      "something. Returns the new list.", {"item": I}, ["item"], page(safari_click)),
     "safari_type": ("Replace the text in field n from the latest list; press_enter submits it, which asks the user first "
-                    "only in a message box. Returns the new list.", {"item": I, "text": S, "press_enter": B},
+                    "unless it is a search box. Returns the new list.", {"item": I, "text": S, "press_enter": B},
                     ["item", "text"], page(safari_type)),
     "safari_scroll": ("Scroll the page one screen down, or up, and list it again.", {"up": B}, [], page(safari_scroll)),
     "open_mac_app": ("Open an installed Mac app by name, or bring it to the front.", {"name": S}, ["name"],
@@ -529,7 +565,7 @@ TOOLS = {
                  {"path": {"type": "array", "items": S}}, ["path"], app_menu),
     "find_files": ("Find the user's files and folders by words in the name.", {"name": S}, ["name"], find_files),
     "open_file": ("Open a document, picture, song, video or folder by its full path.", {"path": S}, ["path"], open_file),
-    "run_command": ("Run one zsh command in NOCA's terminal, from the home folder. Look-up commands run at once; the user must approve any "
+    "run_command": ("Run one zsh command in NOCA's terminal, from the home folder. Look-up commands run at once; the user must say approve for any "
                     "other, so use it only when no other tool fits. No sudo.", {"command": S, "reason": S}, ["command", "reason"], run_command),
     "save_routine": ("Save a routine: a short phrase that runs several spoken-style steps, such as [\"open Gmail\", \"volume 30\"]. Only when "
                      "the user asks for one. Replaces a routine with the same name.",
@@ -544,12 +580,20 @@ TOOLS = {
 }
 
 
+lock = None
+
+
 @contextlib.contextmanager
 def hands_free():
     """Waits while the app is catching dictated text, and keeps the cursor still until the action is done."""
-    with open(os.path.expanduser("~/Library/Application Support/NocaVoice/hands.lock"), "a") as f:
+    global lock
+    with open(DATA + "/hands.lock", "a") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
-        yield
+        lock = f
+        try:
+            yield
+        finally:
+            lock = None
 
 
 TAKES_FOCUS = {"safari_open", "safari_look", "safari_click", "safari_type", "safari_scroll", "open_mac_app", "open_file", "app_look", "app_click", "app_type", "app_keys", "app_menu"}
