@@ -1,5 +1,7 @@
 """Small MCP server: the only tools Claude gets when Noca Voice runs a task."""
-import contextlib, fcntl, json, os, re, secrets, shlex, ssl, subprocess, sys, time, urllib.request
+import contextlib, fcntl, json, os, re, secrets, shlex, ssl, subprocess, sys, time, urllib.request, zipfile
+from decimal import Decimal, ROUND_HALF_UP
+from xml.sax.saxutils import escape
 
 OPEN = """on run argv
   tell application "Safari"
@@ -462,6 +464,75 @@ def open_file(a):
     return "Opened."
 
 
+def sheet_xml(items, symbol):
+    """The parts of a small .xlsx workbook: Item, Price, Quantity, Amount, and a total. Amounts and the total are formulas."""
+    def words(ref, t, style=0):
+        return '<c r="%s" s="%d" t="inlineStr"><is><t xml:space="preserve">%s</t></is></c>' % (ref, style, escape(t))
+    rows = ['<row r="1">%s</row>' % "".join(words(c + "1", t, 1) for c, t in zip("ABCD", ("Item", "Price", "Quantity", "Amount")))]
+    for n, (name, price, count, amount) in enumerate(items, 2):
+        rows.append('<row r="%d">%s<c r="B%d" s="2"><v>%s</v></c><c r="C%d"><v>%s</v></c><c r="D%d" s="2"><f>B%d*C%d</f><v>%s</v></c></row>'
+                    % (n, words("A%d" % n, name), n, price, n, count, n, n, n, amount))
+    end = len(items) + 2
+    rows.append('<row r="%d">%s<c r="D%d" s="3"><f>SUM(D2:D%d)</f><v>%s</v></c></row>'
+                % (end, words("A%d" % end, "Total", 1), end, end - 1, sum(i[3] for i in items)))
+    fmt = escape(('"%s"' % symbol if symbol else "") + "#,##0.00", {'"': "&quot;"})
+    main, rel = "http://schemas.openxmlformats.org/spreadsheetml/2006/main", "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    pkg, kind = "http://schemas.openxmlformats.org/package/2006/", "application/vnd.openxmlformats-officedocument.spreadsheetml."
+    head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    return {
+        "[Content_Types].xml": head + '<Types xmlns="%scontent-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="%ssheet.main+xml"/>'
+            '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="%sworksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="%sstyles+xml"/></Types>' % (pkg, kind, kind, kind),
+        "_rels/.rels": head + '<Relationships xmlns="%srelationships"><Relationship Id="rId1" Type="%s/officeDocument" Target="xl/workbook.xml"/></Relationships>' % (pkg, rel),
+        "xl/workbook.xml": head + '<workbook xmlns="%s" xmlns:r="%s"><sheets><sheet name="List" sheetId="1" r:id="rId1"/></sheets><calcPr fullCalcOnLoad="1"/></workbook>' % (main, rel),
+        "xl/_rels/workbook.xml.rels": head + '<Relationships xmlns="%srelationships"><Relationship Id="rId1" Type="%s/worksheet" Target="worksheets/sheet1.xml"/>'
+            '<Relationship Id="rId2" Type="%s/styles" Target="styles.xml"/></Relationships>' % (pkg, rel, rel),
+        "xl/styles.xml": head + '<styleSheet xmlns="%s"><numFmts count="1"><numFmt numFmtId="164" formatCode="%s"/></numFmts>'
+            '<fonts count="2"><font><sz val="12"/><name val="Helvetica"/></font><font><b/><sz val="12"/><name val="Helvetica"/></font></fonts>'
+            '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>'
+            '<borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="4"><xf xfId="0"/>'
+            '<xf xfId="0" fontId="1" applyFont="1"/><xf xfId="0" numFmtId="164" applyNumberFormat="1"/>'
+            '<xf xfId="0" numFmtId="164" fontId="1" applyNumberFormat="1" applyFont="1"/></cellXfs></styleSheet>' % (main, fmt),
+        "xl/worksheets/sheet1.xml": head + '<worksheet xmlns="%s"><cols><col min="1" max="1" width="28" customWidth="1"/>'
+            '<col min="2" max="4" width="14" customWidth="1"/></cols><sheetData>%s</sheetData></worksheet>' % (main, "".join(rows)),
+    }
+
+
+def make_sheet(a):
+    """Saves a new spreadsheet on the Desktop. Adds up here, so the total never depends on the model."""
+    plain = lambda t, n: re.sub(r"[\x00-\x1f\x7f]+", " ", str(t)).strip()[:n]
+    title = re.sub(r"[/:\\]", "-", plain(a["title"], 60)).lstrip(". ") or "List"
+    symbol, items = plain(a.get("currency", ""), 4).replace('"', ""), []
+    if not 1 <= len(a["items"]) <= 200:
+        raise ValueError("A sheet needs between 1 and 200 items.")
+    for i in a["items"]:
+        name, price, count = plain(i["name"], 120), Decimal(str(i["price"])), Decimal(str(i.get("quantity", 1)))
+        if not name or not (price.is_finite() and count.is_finite()) or abs(price) > 10**9 or not 0 < count <= 10**6:
+            raise ValueError("Each item needs a name, a price and a quantity above zero.")
+        items.append((name, price, count, (price * count).quantize(Decimal("0.01"), ROUND_HALF_UP)))
+    total = symbol + format(sum(i[3] for i in items), ",.2f")
+    confirm("Create the sheet \u201c%s\u201d? %d item%s, total %s\n\n%s" % (title, len(items), "" if len(items) == 1 else "s", total, "\n".join(
+        "%s: %s%s" % (n, symbol, format(p, ",f")) + (" \u00d7 %s" % c if c != 1 else "") for n, p, c, _ in items)), "Desktop", "Saves to")
+    n = 1
+    while True:  # never replaces a file
+        path = os.path.expanduser("~/Desktop/%s%s.xlsx" % (title, "" if n == 1 else " %d" % n))
+        try:
+            with open(path, "xb") as f, zipfile.ZipFile(f, "w", zipfile.ZIP_DEFLATED) as z:
+                for part, xml in sheet_xml(items, symbol).items():
+                    z.writestr(part, xml)
+            break
+        except FileExistsError:
+            n += 1
+    show_sheet(path)
+    return "Saved on the Desktop as %s and shown. Items: %d. Total: %s" % (os.path.basename(path), len(items), total)
+
+
+def show_sheet(path):
+    if subprocess.run(["/usr/bin/open", path], capture_output=True, timeout=20).returncode:  # no spreadsheet app: preview it
+        subprocess.Popen(["/usr/bin/qlmanage", "-p", path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+
+
 def noca(path, body=None, timeout=10):
     base = os.path.expanduser("~/.noca/services/0.0.2")
     with open(base + "/service-auth-token") as f:
@@ -570,6 +641,10 @@ TOOLS = {
     "save_routine": ("Save a routine: a short phrase that runs several spoken-style steps, such as [\"open Gmail\", \"volume 30\"]. Only when "
                      "the user asks for one. Replaces a routine with the same name.",
                      {"name": S, "steps": {"type": "array", "items": S}}, ["name", "steps"], save_routine),
+    "make_sheet": ("Make a new spreadsheet on the Desktop from a list of items and prices, with a total, and show it. Price is for one. "
+                   "Give currency as a symbol only if the user said one. It adds up by itself: report its total. The user is asked to approve it.",
+                   {"title": S, "currency": S, "items": {"type": "array", "items": {"type": "object", "required": ["name", "price"],
+                    "properties": {"name": S, "price": {"type": "number"}, "quantity": {"type": "number"}}}}}, ["title", "items"], make_sheet),
     "list_routines": ("List the saved routines.", {}, [], lambda a: json.dumps(routines())),
     "list_mac_apps": ("List the apps that are running now.", {}, [], lambda a: run([APP, "--apps"])),
     "quit_mac_app": ("Quit a running app by name, the normal way, so it can still ask to save work. "
@@ -596,7 +671,7 @@ def hands_free():
             lock = None
 
 
-TAKES_FOCUS = {"safari_open", "safari_look", "safari_click", "safari_type", "safari_scroll", "open_mac_app", "open_file", "app_look", "app_click", "app_type", "app_keys", "app_menu"}
+TAKES_FOCUS = {"make_sheet", "safari_open", "safari_look", "safari_click", "safari_type", "safari_scroll", "open_mac_app", "open_file", "app_look", "app_click", "app_type", "app_keys", "app_menu"}
 
 
 def serve():

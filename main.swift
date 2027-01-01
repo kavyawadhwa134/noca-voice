@@ -23,7 +23,9 @@ For another app: open_mac_app, then app_look, then app_menu, app_keys, app_click
 Go straight to the most useful address when you \
 can, such as a site's search results page (https://www.google.com/search?q=...). For email, open \
 https://mail.google.com/mail/u/0/#search/ followed by the URL-encoded search, such as from:name, then read the \
-results list, and click a message to open it if the user wants its contents. For music use https://music.youtube.com/search?q=... \
+results list, and click a message to open it if the user wants its contents. \
+To check email, search in:inbox is:unread, then say how many are unread and who the most important ones are from. \
+When the user lists things with prices, or asks for a sheet, list or total of them, use make_sheet once with everything they said. For music use https://music.youtube.com/search?q=... \
 When the user only wants \
 something opened, open it and stop. Call safari_read only when you need the page to answer.
 To click or type, call safari_look, then use its item numbers. Use as few steps as you can. For music or \
