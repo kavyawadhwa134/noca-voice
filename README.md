@@ -2,7 +2,9 @@
 
 Talk to your Mac. Hold a key, say what you want, and the answer appears by the notch.
 
-This is not an NVIDIA product. Noca Voice is an independent Mac app. It is not NVIDIA NOCA, Nemo, or any other NVIDIA project.
+Noca Voice is an open-source take on OpenAI's Skydive: you speak, and the Mac does it. It uses the Claude Code login already on the machine. It reads text and buttons, and it does not watch the screen the way Skydive does.
+
+This is not an NVIDIA product, and it is not made by OpenAI. Noca Voice is an independent Mac app. It is not NVIDIA NOCA, Nemo, or any other NVIDIA project. MIT licensed.
 
 ## You need
 
